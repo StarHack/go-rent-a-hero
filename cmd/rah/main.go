@@ -112,8 +112,14 @@ func run() error {
 
 	launchScene := scene
 	launchSave := saveGamePath
+	startFresh := false
 	for {
-		session := game.NewSessionWithSaveGamePath(idx, audioEngine, initialController, initialLocation, launchSave)
+		var session *game.Session
+		if startFresh {
+			session = game.NewSessionWithoutSaveGame(idx, audioEngine, initialController, initialLocation)
+		} else {
+			session = game.NewSessionWithSaveGamePath(idx, audioEngine, initialController, initialLocation, launchSave)
+		}
 		session.SetLocationResolver(paths.locationResolver())
 		session.SetStretchVideo(cfg.StretchVideo)
 
@@ -152,9 +158,11 @@ func run() error {
 		if !ui.menuRestart {
 			return nil
 		}
+		log.Printf("new game: discarding previous session and launching scene 114")
 		audioEngine.StopAll()
-		launchScene = "114"
 		launchSave = ""
+		launchScene = "114"
+		startFresh = true
 	}
 }
 
@@ -663,6 +671,7 @@ type uiState struct {
 	menuEditingName bool
 	menuEditName    string
 	menuConfirmDown bool
+	menuSaveError   string
 }
 
 type menuStrings struct {
@@ -799,14 +808,29 @@ func (u *uiState) loadMainMenu() error {
 	return nil
 }
 
+func (u *uiState) ensureSaveRoot() error {
+	if u.saveRoot != "" {
+		return os.MkdirAll(u.saveRoot, 0o755)
+	}
+	root, err := binarySaveGameDir()
+	if err != nil {
+		return err
+	}
+	u.saveRoot = root
+	return nil
+}
+
 func (u *uiState) refreshMenuSlots() {
+	if err := u.ensureSaveRoot(); err != nil {
+		log.Printf("savegame: %v", err)
+	}
 	copy := u.menuText()
 	for i := 0; i < len(u.menuSlotName); i++ {
 		u.menuSlotName[i] = copy.empty
 		if u.saveRoot == "" {
 			continue
 		}
-		path := filepath.Join(u.saveRoot, fmt.Sprintf("SaveGame%02d.rah", i))
+		path := filepath.Join(u.saveRoot, fmt.Sprintf("SaveGame%02d.rah", i+1))
 		f, err := os.Open(path)
 		if err != nil {
 			continue
@@ -913,7 +937,7 @@ func (u *uiState) saveSlotPath(slot int) string {
 	if u.saveRoot == "" {
 		return ""
 	}
-	return filepath.Join(u.saveRoot, fmt.Sprintf("SaveGame%02d.rah", slot))
+	return filepath.Join(u.saveRoot, fmt.Sprintf("SaveGame%02d.rah", slot+1))
 }
 
 func (u *uiState) menuSave() {
@@ -926,34 +950,48 @@ func (u *uiState) menuSave() {
 		name = name[:29]
 	}
 	u.menuEditName = name
+	u.menuSaveError = ""
 	u.menuEditingName = true
 }
 
 func (u *uiState) confirmMenuSave() {
+	if !u.menuEditingName {
+		return
+	}
+	if err := u.ensureSaveRoot(); err != nil {
+		u.menuSaveError = fmt.Sprintf("Save location unavailable: %v", err)
+		log.Printf("savegame: %s", u.menuSaveError)
+		return
+	}
 	path := u.saveSlotPath(u.menuSlot)
-	if path == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		log.Printf("savegame: %v", err)
-		return
-	}
 	name := strings.TrimSpace(u.menuEditName)
 	if name == "" {
 		name = fmt.Sprintf("Game %d", u.menuSlot+1)
 	}
-	if err := u.session.SaveGameToNamed(path, name); err != nil {
-		log.Printf("savegame: %v", err)
+	log.Printf("savegame: saving slot %d, name %q, file %q", u.menuSlot+1, name, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		u.menuSaveError = fmt.Sprintf("Save failed: %v", err)
+		log.Printf("savegame: %s", u.menuSaveError)
 		return
 	}
+	if err := u.session.SaveGameToNamed(path, name); err != nil {
+		u.menuSaveError = fmt.Sprintf("Save failed: %v", err)
+		log.Printf("savegame: %s", u.menuSaveError)
+		return
+	}
+	log.Printf("savegame: saved slot %d as %q to %s", u.menuSlot+1, name, path)
 	u.menuEditingName = false
 	u.menuEditName = ""
+	u.menuSaveError = ""
+	u.menuOpen = false
+	u.menuDrag = ""
 	u.refreshMenuSlots()
 }
 
 func (u *uiState) cancelMenuSave() {
 	u.menuEditingName = false
 	u.menuEditName = ""
+	u.menuSaveError = ""
 }
 
 func menuNameRune(scancode int32, shifted bool) (byte, bool) {
@@ -1097,6 +1135,10 @@ func (u *uiState) handleMenuKey(scancode int32) bool {
 }
 
 func (u *uiState) menuLoad() {
+	if err := u.ensureSaveRoot(); err != nil {
+		log.Printf("loadgame: %v", err)
+		return
+	}
 	path := u.saveSlotPath(u.menuSlot)
 	if path == "" {
 		return
@@ -1115,19 +1157,14 @@ func (u *uiState) menuLoad() {
 }
 
 func (u *uiState) menuNew() {
-	if err := u.session.ResetNewGame(u.newGameScene); err != nil {
-		log.Printf("new game: %v", err)
-		u.menuNewGame = false
-		return
-	}
+	log.Printf("new game: restarting the full launch sequence at scene 114")
 	u.menuOpen = false
 	u.menuDrag = ""
 	u.menuNewGame = false
 	u.menuQuit = false
 	u.menuEditingName = false
 	u.menuEditName = ""
-	u.inventorySlots = nil
-	u.syncInventorySlots()
+	u.menuRestart = true
 }
 
 func (u *uiState) handleMenuClick(x, y float32) {
@@ -1369,6 +1406,9 @@ func (u *uiState) drawMenu(r *render.Renderer) error {
 		r.DrawMenuSelection(325, 235, 555, 255)
 		r.DrawMenuText(u.menuEditName+"_", 330, 241)
 		r.DrawMenuText(copy.nameHelp, 330, 275)
+		if u.menuSaveError != "" {
+			r.DrawMenuText(u.menuSaveError, 330, 300)
+		}
 		return nil
 	}
 	if u.menuNewGame {
@@ -1475,6 +1515,9 @@ func (u *uiState) draw(r *render.Renderer) error {
 func (u *uiState) handleClick(x, y float32) {
 	if u.menuOpen {
 		if u.menuEditingName {
+			if x >= 320 && x <= 550 && y >= 265 && y <= 305 {
+				u.confirmMenuSave()
+			}
 			return
 		}
 		if u.menuNewGame || u.menuQuit {
@@ -1559,7 +1602,13 @@ func (u *uiState) runInteractive(r *render.Renderer) (quit bool, err error) {
 
 			case sdl.EventKeyDown:
 				key := event.Key()
+				log.Printf("keyboard keydown: scancode=%d scancode_name=%q keycode=%d mod=0x%X repeat=%v resolved_keycode=%d menu_open=%v menu_editing_name=%v", int32(key.Scancode), sdl.GetScancodeName(key.Scancode), int32(key.Key), uint32(key.Mod), key.Repeat, int32(sdl.GetKeyFromScancode(key.Scancode, key.Mod, true)), u.menuOpen, u.menuEditingName)
 				if u.menuOpen && u.menuEditingName {
+					if int32(key.Scancode) == 40 || int32(key.Scancode) == 88 || int32(key.Key) == 13 {
+						log.Printf("savegame: Return detected while editing slot %d", u.menuSlot)
+						u.confirmMenuSave()
+						continue
+					}
 					if menuConfirmEvent(key) {
 						u.confirmMenuSave()
 						continue
@@ -1599,9 +1648,17 @@ func (u *uiState) runInteractive(r *render.Renderer) (quit bool, err error) {
 
 			case sdl.EventKeyUp:
 				key := event.Key()
-				if u.menuOpen && u.menuEditingName && menuConfirmEvent(key) {
-					u.confirmMenuSave()
-					continue
+				log.Printf("keyboard keyup: scancode=%d scancode_name=%q keycode=%d mod=0x%X repeat=%v resolved_keycode=%d menu_open=%v menu_editing_name=%v", int32(key.Scancode), sdl.GetScancodeName(key.Scancode), int32(key.Key), uint32(key.Mod), key.Repeat, int32(sdl.GetKeyFromScancode(key.Scancode, key.Mod, true)), u.menuOpen, u.menuEditingName)
+				if u.menuOpen && u.menuEditingName {
+					if int32(key.Scancode) == 40 || int32(key.Scancode) == 88 || int32(key.Key) == 13 {
+						log.Printf("savegame: Return released while editing slot %d", u.menuSlot)
+						u.confirmMenuSave()
+						continue
+					}
+					if menuConfirmEvent(key) {
+						u.confirmMenuSave()
+						continue
+					}
 				}
 				switch key.Scancode {
 				case sdl.Scancode8:
@@ -1641,8 +1698,10 @@ func (u *uiState) runInteractive(r *render.Renderer) (quit bool, err error) {
 			quit = true
 		}
 		if u.menuRestart {
-			running = false
-			quit = false
+			if u.recorder != nil {
+				u.toggleRecording()
+			}
+			return false, nil
 		}
 
 		now := sdl.GetTicksNS()

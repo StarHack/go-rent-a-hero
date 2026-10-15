@@ -21,25 +21,35 @@ There's exactly one native dependency:
 
 The *Releases* section of this project contains pre-built versions of this library for macOS, Windows, Linux. For other platforms you might have to compile it yourself.
 
-## Installation
+## Running the pre-built binaries
 
-- If you downloaded the pre-built macOS build, run `xattr -cr .` from the directory containing `rah` and `rahinstall`
-- Run the command line tool `rahinstall` to prepare the `data` directory. It will unpack the InstallShield cabinet files and copy common data from the CD.
+- If you downloaded the pre-built macOS build, run `xattr -cr .` from the directory containing `rah` and `rahinstall`. For other systems you may skip this step.
+- Run the command line tool `rahinstall` which prepares the `data` directory. It will unpack the InstallShield cabinet files and copy common data from the CD to the `./data/` directory.
   
   ```
   ./rahinstall RENT-A-HERO.ISO
   ```
 
+- Run the game
+  
+  ```
+  ./rah
+  ```
+
 ## Building from source
 
-If you wish to build/run this directly from source, you may use:
+If you prefer to build/run this from source, you may proceed as follows:
+
+### Building
 
 - ```
   go build -o rahinstall ./cmd/rahinstall
-  go run ./cmd/rahinstall RENTAHERO.ISO data
-  ```
-- and then
-- ```
   go build -o rah ./cmd/rah
-  go run cmd/rah/main.go  
+  ```
+
+### Running
+
+- ``` 
+  go run ./cmd/rahinstall RENTAHERO.ISO data
+  go run cmd/rah/main.go
   ```
