@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -51,6 +52,9 @@ type Config struct {
 	// absent or doesn't set it.
 	DebugArea bool
 
+	SceneFadeOutMS int
+	SceneFadeInMS  int
+
 	OverrideInventory []string
 }
 
@@ -59,7 +63,7 @@ type Config struct {
 // [section] headers are needed. A missing file is not an error -- it just
 // yields a zero Config -- since config.ini is optional.
 func Load(path string) (Config, error) {
-	cfg := Config{EnableSound: true, DebugHotSpots: true} // defaults: sound on, hotspot debug rectangles on
+	cfg := Config{EnableSound: true, DebugHotSpots: true, SceneFadeOutMS: 500, SceneFadeInMS: 500} // defaults: sound on, hotspot debug rectangles on
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -95,6 +99,25 @@ func Load(path string) (Config, error) {
 			cfg.DebugHotSpots = value != "0"
 		case "debug_area":
 			cfg.DebugArea = value == "1"
+		case "scene_fade_ms":
+			ms, err := strconv.Atoi(value)
+			if err != nil || ms < 0 {
+				return Config{}, fmt.Errorf("config: invalid scene_fade_ms %q", value)
+			}
+			cfg.SceneFadeOutMS = ms
+			cfg.SceneFadeInMS = ms
+		case "scene_fade_out_ms":
+			ms, err := strconv.Atoi(value)
+			if err != nil || ms < 0 {
+				return Config{}, fmt.Errorf("config: invalid scene_fade_out_ms %q", value)
+			}
+			cfg.SceneFadeOutMS = ms
+		case "scene_fade_in_ms":
+			ms, err := strconv.Atoi(value)
+			if err != nil || ms < 0 {
+				return Config{}, fmt.Errorf("config: invalid scene_fade_in_ms %q", value)
+			}
+			cfg.SceneFadeInMS = ms
 		case "override_inventory":
 			cfg.OverrideInventory = parseList(value)
 		}

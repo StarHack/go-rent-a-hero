@@ -4,10 +4,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -50,7 +52,18 @@ func newOriginalStateBlock() []byte {
 	return data
 }
 
-func saveGameRootPath() (string, error) {
+const saveGameSlotCount = 9
+
+// SaveGamesDir is where slot save files (SaveGame01.rah … SaveGame09.rah)
+// are stored. Development runs prefer ./savegames when that directory
+// exists (same cwd layout as data/ and config.ini); otherwise saves live
+// next to the executable.
+func SaveGamesDir() (string, error) {
+	if abs, err := filepath.Abs("savegames"); err == nil {
+		if st, err := os.Stat(abs); err == nil && st.IsDir() {
+			return abs, nil
+		}
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -59,7 +72,35 @@ func saveGameRootPath() (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
+	return dir, nil
+}
+
+func saveGameRootPath() (string, error) {
+	dir, err := SaveGamesDir()
+	if err != nil {
+		return "", err
+	}
 	return filepath.Join(dir, saveGameFileName), nil
+}
+
+func latestSaveGamePath(dir string) (string, error) {
+	var bestPath string
+	var bestMod time.Time
+	for slot := 1; slot <= saveGameSlotCount; slot++ {
+		path := filepath.Join(dir, fmt.Sprintf("SaveGame%02d.rah", slot))
+		st, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if bestPath == "" || st.ModTime().After(bestMod) {
+			bestPath = path
+			bestMod = st.ModTime()
+		}
+	}
+	if bestPath == "" {
+		return "", os.ErrNotExist
+	}
+	return bestPath, nil
 }
 
 func encodeOriginalScene(scene string) (int32, error) {
@@ -435,17 +476,26 @@ func (s *Session) LoadGameFrom(path string) error {
 }
 
 func (s *Session) autoLoadGame() {
-	path := s.saveGamePath
+	path := strings.TrimSpace(s.saveGamePath)
 	if path == "" {
-		var err error
-		path, err = saveGameRootPath()
+		dir, err := SaveGamesDir()
+		if err != nil {
+			log.Printf("savegame: save directory: %v", err)
+			return
+		}
+		path, err = latestSaveGamePath(dir)
 		if err != nil {
 			return
 		}
 	}
-	if err := s.loadGameFrom(path); err != nil && !os.IsNotExist(err) {
+	if err := s.loadGameFrom(path); err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("savegame: auto-load %q: %v", path, err)
+		}
 		return
 	}
+	s.saveGamePath = path
+	log.Printf("savegame: loaded %q (location %d scene %s)", path, s.state.Location, s.state.Scene)
 }
 
 func (s *Session) SavedVisible() bool {

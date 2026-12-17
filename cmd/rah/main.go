@@ -84,6 +84,11 @@ func run() error {
 		return err
 	}
 	defer r.Close()
+	defer func() {
+		if screenRecording.recorder != nil {
+			screenRecording.toggleRecording()
+		}
+	}()
 
 	r.SetDebugAreas(cfg.DebugHotSpots)
 	r.SetDebugArea(cfg.DebugArea)
@@ -105,7 +110,7 @@ func run() error {
 		initialLocation = 2
 		initialController = game.LOC02Controller{}
 	}
-	saveRoot, err := binarySaveGameDir()
+	saveRoot, err := game.SaveGamesDir()
 	if err != nil {
 		return err
 	}
@@ -129,7 +134,7 @@ func run() error {
 		}
 
 		if phase <= game.PhaseIntro116 {
-			quit, err := playLaunchCinematics(r, audioEngine, paths, itemText, cfg.StretchVideo, phase, launchScene)
+			quit, err := playLaunchCinematics(r, audioEngine, paths, itemText, cfg.StretchVideo, phase, launchScene, cfg.SceneFadeOutMS, cfg.SceneFadeInMS)
 			audioEngine.StopAll()
 			if err != nil {
 				return fmt.Errorf("play intro: %w", err)
@@ -150,7 +155,7 @@ func run() error {
 
 		drainSession(session)
 
-		ui := &uiState{session: session, idx: idx, itemText: itemText, hoverSlot: -1, dataRoot: filepath.Dir(paths.Common), saveRoot: saveRoot, audioEngine: audioEngine, newGameScene: postIntroLandingScene, menuLanguage: language}
+		ui := &uiState{session: session, idx: idx, itemText: itemText, hoverSlot: -1, dataRoot: filepath.Dir(paths.Common), saveRoot: saveRoot, audioEngine: audioEngine, newGameScene: postIntroLandingScene, menuLanguage: language, fadeOutSeconds: float64(cfg.SceneFadeOutMS) / 1000, fadeInSeconds: float64(cfg.SceneFadeInMS) / 1000}
 		_, err = ui.runInteractive(r)
 		if err != nil {
 			return err
@@ -208,15 +213,7 @@ func selectGameLanguage(commonDir string) string {
 }
 
 func binarySaveGameDir() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("savegames: executable path: %w", err)
-	}
-	dir := filepath.Join(filepath.Dir(exe), "savegames")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("savegames: create %s: %w", dir, err)
-	}
-	return dir, nil
+	return game.SaveGamesDir()
 }
 
 const fixedTimestep = 1.0 / 60.0
@@ -438,7 +435,7 @@ const (
 // jumping mid-chain (see game.LoadIntroPart2TaskFrom); for PhaseIntro116
 // only Scene 116 runs. For any other startPhase it has no further effect
 // returns quit=true if the window was closed during playback.
-func playLaunchCinematics(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, itemText *text.InventoryText, stretchVideo bool, startPhase game.LaunchPhase, sceneID string) (quit bool, err error) {
+func playLaunchCinematics(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, itemText *text.InventoryText, stretchVideo bool, startPhase game.LaunchPhase, sceneID string, fadeOutMS, fadeInMS int) (quit bool, err error) {
 	introScene := game.NewIntroScene()
 
 	idx40, err := assets.NewIndex(paths.Intro, paths.Common, paths.CommonCD)
@@ -449,7 +446,7 @@ func playLaunchCinematics(r *render.Renderer, audioEngine audio.Engine, paths ga
 	if startPhase <= game.PhaseIntroPart1 {
 		skip := new(bool)
 		task := game.LoadIntroPart1Task(introScene, idx40, audioEngine, stretchVideo, skip)
-		if quit, err := runIntroLoop(r, introScene, task, skip); quit || err != nil {
+		if quit, err := runIntroLoop(r, introScene, task, skip, fadeOutMS, fadeInMS); quit || err != nil {
 			return quit, err
 		}
 		// Location 35 starts its own music/ambient SFX (see
@@ -459,7 +456,7 @@ func playLaunchCinematics(r *render.Renderer, audioEngine audio.Engine, paths ga
 	}
 
 	if startPhase <= game.PhaseLoc35 {
-		quit, err := playLoc35(r, audioEngine, paths, itemText, stretchVideo)
+		quit, err := playLoc35(r, audioEngine, paths, itemText, stretchVideo, fadeOutMS, fadeInMS)
 		// playLoc35 runs its own Session (game.NewSession, not the one
 		// TransitionToLocation guards), so its music/ambient SFX/voiceover
 		// need the same explicit cleanup on the way out, regardless of how
@@ -473,14 +470,14 @@ func playLaunchCinematics(r *render.Renderer, audioEngine audio.Engine, paths ga
 	if startPhase <= game.PhaseIntro115 {
 		skip115 := new(bool)
 		task := game.LoadIntroPart115Task(introScene, idx40, audioEngine, stretchVideo, skip115)
-		if quit, err := runIntroLoop(r, introScene, task, skip115); quit || err != nil {
+		if quit, err := runIntroLoop(r, introScene, task, skip115, fadeOutMS, fadeInMS); quit || err != nil {
 			return quit, err
 		}
 		audioEngine.StopAll()
 	}
 
 	if startPhase <= game.PhaseLoc37 {
-		quit, err := playLoc37(r, audioEngine, paths, itemText, stretchVideo)
+		quit, err := playLoc37(r, audioEngine, paths, itemText, stretchVideo, fadeOutMS, fadeInMS)
 		audioEngine.StopAll()
 		if quit || err != nil {
 			return quit, err
@@ -495,7 +492,7 @@ func playLaunchCinematics(r *render.Renderer, audioEngine audio.Engine, paths ga
 		} else {
 			task = game.LoadIntroPart2TaskFrom(introScene, idx40, audioEngine, stretchVideo, skip, sceneID)
 		}
-		return runIntroLoop(r, introScene, task, skip)
+		return runIntroLoop(r, introScene, task, skip, fadeOutMS, fadeInMS)
 	}
 
 	return false, nil
@@ -504,7 +501,7 @@ func playLaunchCinematics(r *render.Renderer, audioEngine audio.Engine, paths ga
 // playLoc37 runs Location 37 / Scene S3 to completion (see game.LOC37Controller):
 // the walkable interlude between intro Scenes 115 and 116. It returns
 // quit=true if the window was closed during play.
-func playLoc37(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, itemText *text.InventoryText, stretchVideo bool) (quit bool, err error) {
+func playLoc37(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, itemText *text.InventoryText, stretchVideo bool, fadeOutMS, fadeInMS int) (quit bool, err error) {
 	idx, err := assets.NewIndex(paths.Loc37, paths.Common, paths.CommonCD)
 	if err != nil {
 		return false, fmt.Errorf("build Location 37 asset index: %w", err)
@@ -516,7 +513,7 @@ func playLoc37(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, it
 		return false, fmt.Errorf("load Location 37 scene: %w", err)
 	}
 
-	ui := &uiState{session: session, idx: idx, itemText: itemText, hoverSlot: -1, dataRoot: filepath.Dir(paths.Common), audioEngine: audioEngine}
+	ui := &uiState{session: session, idx: idx, itemText: itemText, hoverSlot: -1, dataRoot: filepath.Dir(paths.Common), audioEngine: audioEngine, fadeOutSeconds: float64(fadeOutMS) / 1000, fadeInSeconds: float64(fadeInMS) / 1000}
 
 	return ui.runInteractive(r)
 }
@@ -528,7 +525,7 @@ func playLoc37(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, it
 // overlay starts open rather than requiring the "I" key -- it can still be
 // toggled normally from there. It returns quit=true if the window was
 // closed during play.
-func playLoc35(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, itemText *text.InventoryText, stretchVideo bool) (quit bool, err error) {
+func playLoc35(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, itemText *text.InventoryText, stretchVideo bool, fadeOutMS, fadeInMS int) (quit bool, err error) {
 	idx, err := assets.NewIndex(paths.Loc35, paths.Common, paths.CommonCD)
 	if err != nil {
 		return false, fmt.Errorf("build Location 35 asset index: %w", err)
@@ -540,7 +537,7 @@ func playLoc35(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, it
 		return false, fmt.Errorf("load Location 35 scene: %w", err)
 	}
 
-	ui := &uiState{session: session, idx: idx, itemText: itemText, hoverSlot: -1, showInventory: true, dataRoot: filepath.Dir(paths.Common), audioEngine: audioEngine}
+	ui := &uiState{session: session, idx: idx, itemText: itemText, hoverSlot: -1, showInventory: true, dataRoot: filepath.Dir(paths.Common), audioEngine: audioEngine, fadeOutSeconds: float64(fadeOutMS) / 1000, fadeInSeconds: float64(fadeInMS) / 1000}
 
 	return ui.runInteractive(r)
 }
@@ -555,9 +552,10 @@ func playLoc35(r *render.Renderer, audioEngine audio.Engine, paths gamePaths, it
 // runInteractive's own Escape-quits-the-application behavior -- video
 // playback (cinematics, Location 35's own runIntroLoop-driven parts) must
 // be quittable the same way as ordinary gameplay.
-func runIntroLoop(r *render.Renderer, scene *engine.Scene, task engine.Task, skip *bool) (quit bool, err error) {
+func runIntroLoop(r *render.Renderer, scene *engine.Scene, task engine.Task, skip *bool, fadeOutMS, fadeInMS int) (quit bool, err error) {
 	var accumulator float64
 	lastTicks := sdl.GetTicksNS()
+	introStart := lastTicks
 
 	for {
 		var event sdl.Event
@@ -565,6 +563,10 @@ func runIntroLoop(r *render.Renderer, scene *engine.Scene, task engine.Task, ski
 			switch event.Type() {
 			case sdl.EventQuit:
 				return true, nil
+			case sdl.EventKeyUp:
+				if event.Key().Scancode == sdl.Scancode8 && !event.Key().Repeat {
+					screenRecording.toggleRecording()
+				}
 			case sdl.EventKeyDown:
 				switch event.Key().Scancode {
 				case sdl.ScancodeEscape:
@@ -594,12 +596,47 @@ func runIntroLoop(r *render.Renderer, scene *engine.Scene, task engine.Task, ski
 			return false, fmt.Errorf("draw intro scene: %w", err)
 		}
 		r.DrawDebugArea(scene.ID, 40)
+		if fadeInMS > 0 {
+			progress := float64(now-introStart) / (float64(fadeInMS) * 1e6)
+			r.DrawSceneFade(1 - progress)
+		}
+		screenRecording.captureRecordingFrame(r, frameTime)
 		r.Present()
 
 		if done {
+			if err := fadeSceneToBlack(r, scene, float64(fadeOutMS)/1000); err != nil {
+				return false, err
+			}
 			return false, nil
 		}
 	}
+}
+
+func fadeSceneToBlack(r *render.Renderer, scene *engine.Scene, seconds float64) error {
+	if seconds <= 0 {
+		return nil
+	}
+	start := sdl.GetTicksNS()
+	last := start
+	for {
+		now := sdl.GetTicksNS()
+		progress := float64(now-start) / (seconds * 1e9)
+		if progress > 1 {
+			progress = 1
+		}
+		if err := r.DrawScene(scene); err != nil {
+			return err
+		}
+		r.DrawSceneFade(progress)
+		screenRecording.captureRecordingFrame(r, float64(now-last)/1e9)
+		r.Present()
+		last = now
+		if progress >= 1 {
+			break
+		}
+		time.Sleep(8 * time.Millisecond)
+	}
+	return nil
 }
 
 // drainSession flushes Immediate Enter setup (FreezeLayer, PlaceActor,
@@ -632,9 +669,15 @@ const (
 )
 
 type uiState struct {
-	session  *game.Session
-	idx      *assets.Index
-	itemText *text.InventoryText
+	session            *game.Session
+	fadeOutSeconds     float64
+	fadeInSeconds      float64
+	fadePhase          int
+	fadeElapsed        float64
+	fadeSnapshot       *sdl.Texture
+	fadeDisplayedScene *engine.Scene
+	idx                *assets.Index
+	itemText           *text.InventoryText
 
 	showInventory  bool
 	inventorySlots []render.InventorySlot
@@ -1237,6 +1280,8 @@ func (u *uiState) handleMenuRelease() {
 	u.menuDrag = ""
 }
 
+var screenRecording uiState
+
 // recordingFPS is the frame rate recording.mp4 is captured and muxed at.
 const recordingFPS = 30
 
@@ -1248,13 +1293,13 @@ const recordingPath = "recording.mp4"
 // finalizes recording.mp4; starting always begins a fresh recording,
 // overwriting any previous one at the same path.
 func (u *uiState) toggleRecording() {
-	if u.recorder != nil {
-		if err := u.recorder.Close(); err != nil {
+	if screenRecording.recorder != nil {
+		if err := screenRecording.recorder.Close(); err != nil {
 			log.Printf("recording: %v", err)
 		} else {
 			log.Printf("recording: saved %s", recordingPath)
 		}
-		u.recorder = nil
+		screenRecording.recorder = nil
 		return
 	}
 
@@ -1264,8 +1309,8 @@ func (u *uiState) toggleRecording() {
 		return
 	}
 
-	u.recorder = rec
-	u.recordAccum = 0
+	screenRecording.recorder = rec
+	screenRecording.recordAccum = 0
 	log.Printf("recording: started, saving to %s", recordingPath)
 }
 
@@ -1275,25 +1320,25 @@ func (u *uiState) toggleRecording() {
 // the rest of the scene/UI has been drawn but before Present, per
 // Renderer.DrawRecordingIndicator's contract.
 func (u *uiState) captureRecordingFrame(r *render.Renderer, frameTime float64) {
-	if u.recorder == nil {
+	if screenRecording.recorder == nil {
 		return
 	}
 
 	r.DrawRecordingIndicator()
 
 	const recordingStep = 1.0 / recordingFPS
-	u.recordAccum += min(frameTime, maxFrameTime)
-	if u.recordAccum < recordingStep {
+	screenRecording.recordAccum += min(frameTime, maxFrameTime)
+	if screenRecording.recordAccum < recordingStep {
 		return
 	}
-	u.recordAccum -= recordingStep
+	screenRecording.recordAccum -= recordingStep
 
 	img, err := r.CaptureRGBA()
 	if err != nil {
 		log.Printf("recording: capture frame: %v", err)
 		return
 	}
-	if err := u.recorder.AddFrame(img); err != nil {
+	if err := screenRecording.recorder.AddFrame(img); err != nil {
 		log.Printf("recording: %v", err)
 	}
 }
@@ -1339,7 +1384,34 @@ func (u *uiState) giveItem(id int) error {
 	return nil
 }
 
+func (u *uiState) releaseFadeSnapshot() {
+	render.DestroyFadeSnapshot(u.fadeSnapshot)
+	u.fadeSnapshot = nil
+}
+
 func (u *uiState) update(dt float64) {
+	if u.fadePhase == 1 {
+		u.fadeElapsed += dt
+		if u.fadeElapsed >= u.fadeOutSeconds {
+			u.fadePhase = 2
+			u.fadeElapsed = 0
+			u.releaseFadeSnapshot()
+		}
+		return
+	}
+	if u.fadePhase == 2 {
+		u.fadeElapsed += dt
+		if u.fadeElapsed >= u.fadeInSeconds {
+			u.fadePhase = 0
+			u.fadeElapsed = 0
+		}
+		u.session.Update(dt)
+		u.syncInventorySlots()
+		for _, slot := range u.inventorySlots {
+			slot.Anim.Advance(dt)
+		}
+		return
+	}
 	if u.menuOpen {
 		if u.menuTicks < 5 {
 			u.menuTicks++
@@ -1411,16 +1483,13 @@ func (u *uiState) drawMenu(r *render.Renderer) error {
 		}
 		return nil
 	}
-	if u.menuNewGame {
-		r.DrawMenuText(copy.newGameConfirm, 325, 210)
-		r.DrawMenuText(copy.yes, 390, 275)
-		r.DrawMenuText(copy.no, 490, 275)
-		return nil
-	}
-	if u.menuQuit {
-		r.DrawMenuText(copy.quitConfirm, 325, 210)
-		r.DrawMenuText(copy.yes, 390, 275)
-		r.DrawMenuText(copy.no, 490, 275)
+	if u.menuNewGame || u.menuQuit {
+		message := copy.newGameConfirm
+		if u.menuQuit {
+			message = copy.quitConfirm
+		}
+		mx, my := r.MenuPointerLogical()
+		r.DrawMenuConfirmDialog(message, copy.yes, copy.no, mx, my)
 		return nil
 	}
 	switch u.menuPage {
@@ -1483,6 +1552,31 @@ func (u *uiState) drawMenu(r *render.Renderer) error {
 }
 
 func (u *uiState) draw(r *render.Renderer) error {
+	currentScene := u.session.Scene()
+	if u.fadePhase == 0 && u.fadeDisplayedScene != nil && currentScene != u.fadeDisplayedScene && (u.fadeOutSeconds > 0 || u.fadeInSeconds > 0) {
+		u.releaseFadeSnapshot()
+		if u.fadeOutSeconds > 0 {
+			if snap, err := r.SnapshotLogicalFrame(); err != nil {
+				log.Printf("fade: snapshot: %v", err)
+			} else {
+				u.fadeSnapshot = snap
+			}
+			u.fadePhase = 1
+		} else {
+			u.fadePhase = 2
+		}
+		u.fadeElapsed = 0
+	}
+	u.fadeDisplayedScene = currentScene
+	if u.fadePhase == 1 {
+		if err := r.DrawFadeSnapshot(u.fadeSnapshot); err != nil {
+			return err
+		}
+		if u.fadeOutSeconds > 0 {
+			r.DrawSceneFade(u.fadeElapsed / u.fadeOutSeconds)
+		}
+		return nil
+	}
 	if err := r.DrawScene(u.session.Scene()); err != nil {
 		return err
 	}
@@ -1505,6 +1599,9 @@ func (u *uiState) draw(r *render.Renderer) error {
 
 	state := u.session.State()
 	r.DrawDebugArea(state.Scene, state.Location)
+	if u.fadePhase == 2 && u.fadeInSeconds > 0 {
+		r.DrawSceneFade(1 - u.fadeElapsed/u.fadeInSeconds)
+	}
 
 	return nil
 }
@@ -1521,7 +1618,8 @@ func (u *uiState) handleClick(x, y float32) {
 			return
 		}
 		if u.menuNewGame || u.menuQuit {
-			if x >= 365 && x <= 445 && y >= 250 && y <= 310 {
+			switch render.MenuConfirmHitTest(x, y) {
+			case render.MenuConfirmButtonYes:
 				if u.menuNewGame {
 					u.menuNewGame = false
 					u.menuNew()
@@ -1529,9 +1627,7 @@ func (u *uiState) handleClick(x, y float32) {
 					u.menuQuit = false
 					u.menuExit = true
 				}
-				return
-			}
-			if x >= 465 && x <= 555 && y >= 250 && y <= 310 {
+			case render.MenuConfirmButtonNo:
 				u.menuNewGame = false
 				u.menuQuit = false
 			}
@@ -1581,6 +1677,10 @@ const maxFrameTime = 0.25
 // quit.
 func (u *uiState) runInteractive(r *render.Renderer) (quit bool, err error) {
 	running := true
+	if u.fadeInSeconds > 0 {
+		u.fadePhase = 2
+		u.fadeElapsed = 0
+	}
 
 	// The render loop is not rate-limited by SDL (no vsync is configured,
 	// and even if it were, refresh rates vary across displays), so it can
@@ -1698,7 +1798,7 @@ func (u *uiState) runInteractive(r *render.Renderer) (quit bool, err error) {
 			quit = true
 		}
 		if u.menuRestart {
-			if u.recorder != nil {
+			if screenRecording.recorder != nil {
 				u.toggleRecording()
 			}
 			return false, nil
@@ -1736,10 +1836,11 @@ func (u *uiState) runInteractive(r *render.Renderer) (quit bool, err error) {
 		r.Present()
 	}
 
-	if u.recorder != nil {
-		u.toggleRecording()
+	if !quit && !u.menuRestart && u.session.Done() {
+		if err := fadeSceneToBlack(r, u.session.Scene(), u.fadeOutSeconds); err != nil {
+			return quit, err
+		}
 	}
-
 	return quit, nil
 }
 

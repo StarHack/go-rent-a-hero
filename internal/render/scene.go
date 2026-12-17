@@ -370,3 +370,16 @@ func (r *Renderer) DrawOverlayLayer(layer *engine.Layer, x int) error {
 	}
 	return r.drawTopLeft(layer.Source, layer.Frame, x, layer.Y, zoom)
 }
+
+func (r *Renderer) DrawSceneFade(opacity float64) {
+	if opacity <= 0 {
+		return
+	}
+	if opacity > 1 {
+		opacity = 1
+	}
+	sdl.SetRenderDrawBlendMode(r.renderer, sdl.BlendModeBlend)
+	sdl.SetRenderDrawColor(r.renderer, 0, 0, 0, uint8(opacity*255+0.5))
+	sdl.RenderFillRect(r.renderer, &sdl.FRect{X: 0, Y: 0, W: LogicalWidth, H: LogicalHeight})
+	sdl.SetRenderDrawBlendMode(r.renderer, sdl.BlendModeNone)
+}

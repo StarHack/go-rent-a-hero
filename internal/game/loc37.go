@@ -48,6 +48,15 @@ func (LOC37Controller) Enter(ctx *Context, scene string, from string) engine.Tas
 	if actor, ok := ctx.actor(loc37Actor); ok {
 		actor.Visible = false
 	}
+	for _, id := range []string{"S3_Zeigen", "S3_Gleiter"} {
+		if layer, ok := ctx.layer(id); ok {
+			layer.Visible = false
+		}
+	}
+	if layer, ok := ctx.layer("S3_Landen"); ok {
+		layer.Frame = 0
+		layer.Playing = false
+	}
 
 	return engine.Sequence(
 		ctx.HideActor(loc37Actor),
